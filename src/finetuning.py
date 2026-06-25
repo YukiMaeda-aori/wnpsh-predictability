@@ -116,14 +116,6 @@ if __name__ == '__main__':
     data_file = './data/era5/idx/wnpsh_eddy_index.npz'
     wpsh     = np.load(data_file)['wnpsh'][:,np.newaxis,0]
 
-    def running_mean(data, window):
-        df = pd.DataFrame(data.reshape(data.shape[0], -1))
-        rm = df.rolling(window, min_periods=1).mean().values    # min_periods=1: fill with NaN if data is missing
-        return rm.reshape(data.shape)
-   
-    #wpsh_run = running_mean(wpsh, 5)
-    #print("norm = ", wpsh_run.std())
-    #wpsh_n = wpsh_run / 1736.15
   
     '''
     training description
