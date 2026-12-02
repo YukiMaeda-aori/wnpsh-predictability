@@ -5,7 +5,7 @@ A probabilistic deep learning framework for 1-month prediction of the Western No
 Code for the paper:
 > Maeda, Y., Satoh, M. Distinct precursor pathways shape asymmetric predictability of the western North Pacific subtropical high. Communications Earth & Environment (under review).
 
-Trained model weights and derived data are archived separately: https://doi.org/10.5281/zenodo.24641778 (data).
+Trained model weights and derived data are archived separately: https://doi.org/10.5281/zenodo.24641778 (data). The results in the paper were produced with v1.0.0 of this repository, archived at Zenodo: https://doi.org/10.5281/zenodo.24738623
 
 ## Repository structure
 ```
