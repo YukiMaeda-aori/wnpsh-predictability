@@ -1,9 +1,12 @@
 import numpy as np
+import matplotlib.pyplot as plt
 import pandas as pd
 import random
 import torch
 import torch.nn as nn
 import torch.optim as optimizers
+import torch.nn.functional as F
+from sklearn.utils import shuffle
 from torch.distributions.normal import Normal
 from callbacks import EarlyStopping
 from torch.optim.lr_scheduler import LambdaLR
@@ -20,38 +23,50 @@ def set_seed(seed):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
-def indexing(lead_time, real_time, sup_data): 
+VAL_YEARS = (1996, 1999)
+
+def indexing(lead_time, real_time, sup_data):
     rt = real_time[4:-lead_time-1]
     t_data = sup_data[lead_time+4:-1]
+    mjjas = (rt.month >= 5) & (rt.month <= 9)
 
-    idx = np.where((rt.year <= 2015))[0]
-    #idx = np.where((rt.year <= 2015)& (rt.month >= 5) & (rt.month <= 9))[0]
-    #idx = np.where(((rt.year <= 2007) | (rt.year > 2015)) & (rt.month >= 5) & (rt.month <= 10))[0]
-    #idx = np.where(((rt.year <= 1999) | (rt.year > 2007)) & (rt.month >= 5) & (rt.month <= 9))[0]
-    t_train = t_data[idx]
-    idx = np.where((rt.year > 2015))[0]
-    #idx = np.where((rt.year > 2015) & (rt.month >= 5) & (rt.month <= 9))[0]
-    #idx = np.where((rt.year > 2007) & (rt.year <= 2015) & (rt.month >= 5) & (rt.month <= 10))[0]
-    #idx = np.where((rt.year > 1999) & (rt.year <= 2007) & (rt.month >= 5) & (rt.month <= 9))[0]
-    t_test = t_data[idx]
-    rt_test = rt[idx]
-    print('t_train, t_test =', t_train.shape, t_test.shape)
-    return rt, rt_test, t_train, t_test
+    # evaluation
+    #is_eval = (rt.year > 1999) & (rt.year <= 2007)
+    #is_eval = (rt.year > 2007) & (rt.year <= 2015)
+    is_eval = (rt.year > 2015) & (rt.year <= 2023)
+    # validation
+    is_val  = (rt.year >= VAL_YEARS[0]) & (rt.year <= VAL_YEARS[1])
+
+    idx_train = np.where(mjjas & ~is_eval & ~is_val)[0]
+    idx_val   = np.where(mjjas &  is_val)[0]
+    idx_test  = np.where(mjjas &  is_eval)[0]
+
+    t_train = t_data[idx_train]
+    t_val = t_data[idx_val]
+    t_test = t_data[idx_test]
+
+    std = t_train.std()
+    print(std)
+    return (rt, rt[idx_test],
+            t_train/std, t_val/std, t_test/std)
 
 def preprocess(data, real_time):
     rt = real_time[4:-1]
     ipt = np.stack([data[4-lag:-1-lag] for lag in range(5)], axis=1)
-    idx1 = np.where((rt.year <= 2015))[0]
-    #idx1 = np.where((rt.year <= 2015) & (rt.month >= 5) & (rt.month <= 9))[0]
-    #idx1 = np.where(((rt.year <= 2007) | (rt.year > 2015)) & (rt.month >= 5) & (rt.month <= 10))[0]
-    #idx1 = np.where(((rt.year <= 1999) | (rt.year > 2007)) & (rt.month >= 5) & (rt.month <= 9))[0]
-    ipt_train = ipt[idx1]
-    idx2 = np.where((rt.year > 2015))[0]
-    #idx2 = np.where((rt.year > 2015) & (rt.month >= 5) & (rt.month <= 9))[0]
-    #idx2 = np.where((rt.year > 2007) & (rt.year <= 2015) & (rt.month >= 5) & (rt.month <= 10))[0]
-    #idx2 = np.where((rt.year > 1999) & (rt.year <= 2007) & (rt.month >= 5) & (rt.month <= 9))[0]
-    ipt_test = ipt[idx2]
-    return ipt_train, ipt_test
+    mjjas = (rt.month >= 5) & (rt.month <= 9)
+
+    # evaluation
+    #is_eval = (rt.year > 1999) & (rt.year <= 2007)
+    #is_eval = (rt.year > 2007) & (rt.year <= 2015)
+    is_eval = (rt.year > 2015) & (rt.year <= 2023)
+    # validation
+    is_val  = (rt.year >= VAL_YEARS[0]) & (rt.year <= VAL_YEARS[1])
+
+    ipt_train = np.where(mjjas & ~is_eval & ~is_val)[0]
+    ipt_val   = np.where(mjjas &  is_val)[0]
+    ipt_test  = np.where(mjjas &  is_eval)[0]
+
+    return (ipt[ipt_train], ipt[ipt_val], ipt[ipt_test])
 
 
 
@@ -71,9 +86,15 @@ class CRPSLoss(nn.Module):
 
         
 def culc_cor(predict, y_test, lead_time):
-    cor = np.corrcoef(predict[:], y_test[:,0])[0,1]
-    return cor
+  cor = np.corrcoef(predict[:], y_test[:,0])[0,1]
+  return cor
   
+def culc_bimodal_cor(predict, y_test, lead_time):
+  cor = (np.sum(predict[:,0] * y_test[:,0], axis=0) + np.sum(predict[:,1] * y_test[:,1], axis=0)) / \
+          (np.sqrt(np.sum(predict[:,0] ** 2 + predict[:,1] ** 2, axis=0)) * np.sqrt(np.sum(y_test[:,0] ** 2 + y_test[:,1] ** 2, axis=0)))
+  return cor
+
+
 
 '''
 main program
@@ -83,39 +104,46 @@ if __name__ == '__main__':
     #torch.manual_seed(123)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     
-    C = 12
-    Ttr = 5661
-    Tte = 1224
-    x_train_t = torch.empty((Ttr, C, 5, 30, 144), dtype=torch.float32)
-    x_test_t  = torch.empty((Tte, C, 5, 30, 144), dtype=torch.float32)
+
     
-    path = './data/era5/ipt_data'
+    path = './data/ipt_data/'
     variables = ['mtnlwrf', 'z850', 'z500', 'z200', 'u850', 'u200', 'v850', 'v200', 'w500', 't2m', 'tcwv']
-                 
+    #for pritraining:['ULWT', 'Z850', 'Z500', 'Z200', 'U850', 'U200', 'V850', 'V200', 'OMEGA500', 'TA', 'PRECIPI']
+
+    C = 12
+    x_train_list, x_valid_list, x_test_list = [], [], []                 
     for c, variable in enumerate(variables):
         data = np.load(f'{path}/{variable}.npz')
         #print('Loading:', member, variable)
         if variable == 'mtnlwrf':
-          data_i = - data['data'][:,13:43,:]
+          data_i = - data['data'][:,13:43,:]  # 57.5N-15S
         else:
           data_i = data['data'][:,13:43,:]
         real_time = pd.to_datetime(data['rt'][:])
-        x_train_i, x_test_i = preprocess(data_i, real_time)
-        x_train_i = x_train_i.astype(np.float32, copy=False)
-        x_test_i  = x_test_i.astype(np.float32, copy=False)
-        std = x_train_i.std(axis=0, dtype=np.float32) + 1e-5
-        x_train_norm = x_train_i / std
-        x_test_norm = x_test_i / std
-        #print(x_train_norm.shape[0], x_test_norm.shape[0])
-        x_train_t[:, c] = torch.from_numpy(x_train_norm)
-        x_test_t[:, c] = torch.from_numpy(x_test_norm)
+        xtr, xva, xte = preprocess(data_i, real_time)
+        xtr, xva, xte = (a.astype(np.float32, copy=False) for a in (xtr, xva, xte))
+        std = xtr.std(axis=0, dtype=np.float32) + 1e-5
+        x_train_list.append(xtr/std); x_valid_list.append(xva/std); x_test_list.append(xte/std)
+    
+    def to_tensor(lst, C):
+        arr = np.stack(lst, axis=1)
+        if arr.shape[1] < C:
+            pad = np.zeros((arr.shape[0], C - arr.shape[1]) + arr.shape[2:],
+                           dtype=np.float32)
+            arr = np.concatenate([arr, pad], axis=1)
+        return torch.from_numpy(arr)
 
-    print('x_train_t, x_test_t =', x_train_t.shape, x_test_t.shape)
+    x_train_t = to_tensor(x_train_list, C)
+    x_valid_t = to_tensor(x_valid_list, C)
+    x_test_t  = to_tensor(x_test_list,  C)
+
+    print(x_train_t.shape, x_valid_t.shape, x_test_t.shape)
     time = data['rt'][:]
     real_time = pd.to_datetime(time)
-    data_file = './data/era5/idx/wnpsh_eddy_index.npz'
-    wpsh     = np.load(data_file)['wnpsh'][:,np.newaxis,0]
-
+  
+    data_file = './data/wnpsh_eddy_idx_5d_rm.npz'
+    
+    wpsh = np.load(data_file)['wnpsh'][:,np.newaxis]
   
     '''
     training description
@@ -123,7 +151,7 @@ if __name__ == '__main__':
     def train_step(x, t):
         model.train()
         optimizer.zero_grad()
-        mu, log_sigma = model(x)  # malti task model の場合
+        mu, log_sigma = model(x)
         crps = loss_fn(t, mu, log_sigma)
         preds = torch.cat((mu, log_sigma), dim=1)
         crps.backward()
@@ -156,14 +184,14 @@ if __name__ == '__main__':
         return eta_min + 0.5 * (eta_max - eta_min) * (1 + np.cos(np.pi * progress))
 
     
-    #lt_box = [8]
+    #lt_box = [20]
     lt_box = np.arange(0, 31)
   
     for lead_time in lt_box:
         print('==== lead time : {} day ====='.format(lead_time))
         # answer data
-        rt, rt_test, t_train, t_test = indexing(lead_time, real_time, sup_data=wpsh)
-        print('rt, t_train, t_test = ', rt.shape, t_train.shape, t_test.shape)
+        rt, rt_test, t_train, t_valid, t_test = indexing(lead_time, real_time, sup_data=wpsh)
+        print('rt, t_train, t_test = ', rt.shape, t_train.shape, t_valid.shape, t_test.shape)
         
         #batch_size = 128
         #batch_size = 256
@@ -174,11 +202,13 @@ if __name__ == '__main__':
         eta_max =1.0
         
         n_batches = x_train_t.shape[0] // batch_size
+        n_valid_batches = x_valid_t.shape[0] // batch_size
         n_test_batches = x_test_t.shape[0] // batch_size
     
         train_dataset = torch.utils.data.TensorDataset(
             x_train_t, 
             torch.Tensor(t_train),
+
         )
         train_loader = torch.utils.data.DataLoader(
             train_dataset, 
@@ -187,7 +217,21 @@ if __name__ == '__main__':
             num_workers=0, 
             pin_memory=True)
         
+        t_valid_loader = t_valid.copy()
+
+        valid_dataset = torch.utils.data.TensorDataset(
+            x_valid_t, 
+            torch.Tensor(t_valid_loader), 
+        )
+        valid_loader = torch.utils.data.DataLoader(
+            valid_dataset, 
+            batch_size=batch_size, 
+            shuffle=False, 
+            num_workers=0, 
+            pin_memory=True)
+        
         t_test_loader = t_test.copy()
+
         test_dataset = torch.utils.data.TensorDataset(
             x_test_t, 
             torch.Tensor(t_test_loader), 
@@ -200,69 +244,70 @@ if __name__ == '__main__':
             pin_memory=True)
     
         for seed in range(10):
-          print('Seed = ', seed)
-          model_path = f'./results/model/pre-training/{lead_time:02}/{seed:03}_m010.pth'
-          state_dict = torch.load(model_path)
-          model = Conv3DAttention(input_shape=x_train_t[0].shape)
-          model.load_state_dict(state_dict)
+            print('Seed = ', seed)
+            model_path = f'./results/model/pre-training/{lead_time:02}/{seed:03}_m10.pth'
+            state_dict = torch.load(model_path)
+            model = Conv3DAttention(input_shape=x_train_t[0].shape)
+            model.load_state_dict(state_dict)
+            
+            model = nn.DataParallel(model)
+            model = model.to(device)
+            es = EarlyStopping(patience=5, 
+                                verbose=0,   # EalyStopping Counter
+                                path=f'./results/model/fine-tuning/{lead_time:02}/{seed:03}_m010_2016-2023.pth'
+                                )
+            loss_fn = CRPSLoss()
+            optimizer = optimizers.AdamW(model.parameters(), weight_decay=0.01, lr=1e-6)
+            scheduler = LambdaLR(optimizer, lr_lambda=warmup_cosine_lambda)
 
-          model = nn.DataParallel(model)
-          model = model.to(device)
-          es = EarlyStopping(patience=5, 
-                             verbose=0,   # EalyStopping Counter (0/1)
-                             path=f'./results/model/fine-tuning/{lead_time:02}/{seed:03}_m010_2016-2023.pth'
-                             )
-          loss_fn = CRPSLoss()
-          optimizer = optimizers.AdamW(model.parameters(), weight_decay=0.01, lr=1e-6)
             
-          scheduler = LambdaLR(optimizer, lr_lambda=warmup_cosine_lambda)
-            
-          for epoch in range(epoch_num):
-            train_loss = 0.
-            test_loss = 0.
-            loss = 0.
+            for epoch in range(epoch_num):
+                train_loss = 0.
+                valid_loss = 0.
+                loss = 0.
+                preds_list = []
+        
+                for x_, t_ in train_loader:
+                    x_ = x_.to(device)
+                    t_ = t_.to(device)
+                    loss, _ = train_step(x_, t_) 
+                    train_loss += loss.item()
+                
+                scheduler.step()
+                
+                with torch.no_grad():
+                    for x_, t_ in valid_loader:
+                        x_ = torch.Tensor(x_).to(device)
+                        t_ = torch.Tensor(t_).to(device)
+                        vl_, pt_ = test_step(x_, t_)
+                        valid_loss += vl_.item()
+
+                print('epoch: {}, loss: {:.3}, valid loss: {:.3}, lr: {:.3}'.format(
+                epoch+1,
+                train_loss/n_batches,
+                valid_loss/n_valid_batches,
+                optimizer.param_groups[0]['lr'],
+                ))
+
+                es_counter = es(valid_loss, model)
+                if (epoch > warmup_epochs) and es.early_stop:
+                    print('Early stopping')
+                    break
+
+
+            model.module.load_state_dict(torch.load(es.path))
+            model.eval()
             preds_list = []
     
-            for x_, t_ in train_loader:
-                x_ = x_.to(device)
-                t_ = t_.to(device)
-                loss, _ = train_step(x_, t_) 
-                train_loss += loss.item()
-     
-            scheduler.step()
-              
             with torch.no_grad():
                 for x_, t_ in test_loader:
-                    x_ = torch.Tensor(x_).to(device)
-                    t_ = torch.Tensor(t_).to(device)
-                    tl_, pt_ = test_step(x_, t_)
-                    test_loss += tl_
+                    x_ = x_.to(device); t_ = t_.to(device)
+                    _, pt_ = test_step(x_, t_)
                     preds_list.append(pt_)
-
             preds_test = torch.cat(preds_list, dim=0)
-            print('epoch: {}, loss: {:.3}, test loss: {:.3}, lr: {:.3}'.format(
-              epoch+1,
-              train_loss/n_batches,
-              test_loss/n_test_batches,
-              optimizer.param_groups[0]['lr'],
-              ))
+            predict = preds_test.cpu().numpy() 
+    
+            print('test lead time {} day: WNPSH  = '.format(lead_time), culc_cor(predict[:,0], t_test, lead_time))         
+            np.savez(f'./results/array/fine-tuning/{lead_time:02}/{seed:03}_m010_2026-2023.npz', predict=predict, wpsh=t_test)
 
-            es_counter = es(test_loss.item(), model)
-            if (epoch > warmup_epochs) & (es_counter >= 5):
-              print('Early stopping')
-              break
-            elif es_counter == 0:
-              best_pred = preds_test
-              
-          predict = preds_test.cpu().detach().numpy()
-          print(predict.shape) 
-          
-          cor1 = culc_cor(predict[:,0], t_test, lead_time)
-
-          print('lead time {} day: WNPSH  = '.format(lead_time), cor1)
-
-          
-          np.savez(f"./results/array/CRPS-Conv3DSA/fine-tuning/{lead_time:02}/{seed:03}_m010_2016-2023.npz", predict=predict, wpsh=t_test)
-                    
-print('==== Finish! ====')
-
+print('==== Finish ====')

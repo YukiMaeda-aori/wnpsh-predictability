@@ -126,7 +126,7 @@ if __name__ == "__main__":
         delta_ls_sum = None
         for seed in range(10):
             print("seed = ", seed)
-            model_path = f'./results/model/fine-tuning/{lt:02}/{seed:03}_m010_2016-2023.pth'
+            model_path = f'./results/model/fine-tuning/{lt:02}/{seed:03}_2016-2023.pth'
             model = Conv3DAttention(input_shape=datasets[0].shape).to(device)
             model.load_state_dict(torch.load(model_path, map_location=device))
             model.eval()
@@ -158,7 +158,7 @@ if __name__ == "__main__":
         delta_ls_mean = delta_ls_sum * inv
     
         np.savez(
-            f"./results/ig/crps_m10/{lt:02}/seed_mean_2016-2023.npz",
+            f"./results/integrated_gradients/{lt:02}/seed_mean_2016-2023.npz",
             attr_mu=attr_mu_mean,
             attr_log_sigma=attr_ls_mean,
             delta_mu=delta_mu_mean,

@@ -84,7 +84,7 @@ if __name__ == '__main__':
     x_train_t = torch.empty((mem*Ttr, C, 5, 30, 144), dtype=torch.float32)
     x_test_t  = torch.empty((mem*Tte, C, 5, 30, 144), dtype=torch.float32)
     for member in range(1,mem+1):
-        path = f'/work/gj37/i55233/data/d4pdf/pre-training/m{member:03}'
+        path = f'./data/d4pdf/pre-training/m{member:03}'
         variables = ['ULWT', 'Z850', 'Z500', 'Z200', 'U850', 'U200', 'V850', 'V200', 'OMEGA500', 'TA', 'PW']
         base = (member-1)*Ttr
         base_te = (member-1)*Tte
@@ -206,7 +206,7 @@ if __name__ == '__main__':
           model = model.to(device)
           es = EarlyStopping(patience=5, 
                              verbose=0,   # EarlyStopping Counter（0/1）
-                             path=f'./results/model/CRPS-Conv3DSA/pre-training/{lead_time:02}/{seed:03}_m010.pth'
+                             path=f'./results/model/pre-training/{lead_time:02}/{seed:03}_m010.pth'
                              )
           loss_fn = CRPSLoss()
           optimizer = optimizers.AdamW(model.parameters(), weight_decay=0.01, lr=1e-4)
@@ -258,6 +258,6 @@ if __name__ == '__main__':
 
           print('lead time {} day: WNPSH  = '.format(lead_time), cor1)
 
-          np.savez(f'./results/array/CRPS-Conv3DSA/pre-training/{lead_time:02}/{seed:03}_m010.npz', predict=predict, wpsh=t_test)
+          np.savez(f'./results/array/pre-training/{lead_time:02}/{seed:03}_m010.npz', predict=predict, wpsh=t_test)
                     
-print('==== Finish! ====')
+print('==== Finish ====')
